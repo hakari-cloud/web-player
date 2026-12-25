@@ -3,7 +3,7 @@
 Embed-friendly HLS / LL-HLS player for [Hakari](https://hakari.cloud) live streams and VODs.
 
 Wraps `hls.js` with sensible defaults for Hakari's signed-playback flow:
-- `withCredentials: true` by default so the `hakariPlayback` cookie carries across child requests.
+- `withCredentials: true` by default so the `Hakari-Auth` cookie (set by the edge on the first signed request) carries across child requests.
 - LL-HLS on by default (`#EXT-X-PART` + blocking reload). Auto-falls-back to classic HLS for static VOD playlists.
 - Native HLS path on Safari / iOS uses `crossOrigin="use-credentials"` so the cookie attaches there too.
 - Errors expose `X-Deny-Reason` from the edge so you can show a useful message ("session expired", "wrong stream", …).
@@ -25,7 +25,7 @@ const video = document.getElementById('player') as HTMLVideoElement
 const player = new HakariPlayer(video, {
   // Signed playback URL. Mint it server-side via
   // POST /v1/projects/<slug>/streams/<id>/playback-ticket
-  src: 'https://stream.hakari.cloud/<orgSlug>/<streamKey>/llhls.m3u8?token=eyJ...',
+  src: 'https://stream.hakari.cloud/s/<token>/<orgSlug>/<streamKey>/llhls.m3u8',
 })
 
 player.on('ready', (e) => {
@@ -49,7 +49,7 @@ on `window`. ~160 KB gzipped.
 <script src="https://unpkg.com/@hakari/web-player/dist/web-player.standalone.global.js"></script>
 <script>
   new HakariPlayer(document.getElementById('v'), {
-    src: 'https://stream.hakari.cloud/<orgSlug>/<streamKey>/llhls.m3u8?token=...',
+    src: 'https://stream.hakari.cloud/s/<token>/<orgSlug>/<streamKey>/llhls.m3u8',
     autoplay: true,
     muted: true,
   })
@@ -60,7 +60,7 @@ on `window`. ~160 KB gzipped.
 
 | Option | Type | Default | Notes |
 |---|---|---|---|
-| `src` | `string` | required | Already-signed playback URL. The player doesn't fetch tickets. |
+| `src` | `string` | required | Playback URL. For signed playback, use the `playbackUrl` from `POST …/playback-ticket` (token in the path, so every player carries it to child requests). The player doesn't fetch tickets. |
 | `autoplay` | `boolean` | `false` | Pair with `muted: true` — browsers block autoplay with audio. |
 | `muted` | `boolean` | `false` | |
 | `lowLatency` | `boolean` | `true` | LL-HLS partial-segment playback. Safe for VOD too. |
