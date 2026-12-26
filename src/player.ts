@@ -267,8 +267,14 @@ export class HakariPlayer {
       // `liveSyncDuration` of the live edge. That's the "stick to live"
       // behavior — we just need to seek to the live edge once via
       // goLive() and hls.js takes over.
-      liveSyncDuration: latency.target,
-      liveMaxLatencyDuration: latency.max,
+      // LL-HLS: let hls.js follow the playlist's PART-HOLD-BACK unless the
+      // site asked for a target. Forcing liveSyncDuration 4 /
+      // liveMaxLatencyDuration 6 made hls.js seek back to the live edge each
+      // time latency crossed 6 s (where these playlists sit), emptying the
+      // buffer: ~45 stalls in 40 s on a signed live stream (2026-12-26).
+      ...(lowLatency && !this.opts.liveLatency
+        ? {}
+        : { liveSyncDuration: latency.target, liveMaxLatencyDuration: latency.max }),
       maxLiveSyncPlaybackRate: 1.05,
       debug: !!this.opts.debug,
       xhrSetup: signedXhrSetup(src, withCreds),
