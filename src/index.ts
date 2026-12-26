@@ -12,6 +12,7 @@ export type {
   AudioTracksEvent,
   PlayerSubtitleTrack,
   SubtitleTracksEvent,
+  StreamEndedEvent,
   PlayerEventMap,
   PlayerEventName,
   PlayerEventListener,

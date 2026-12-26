@@ -30,6 +30,7 @@ import type {
   PlayerLevel,
   QualityChangeEvent,
   ReadyEvent,
+  StreamEndedEvent,
 } from './events'
 import type { Thumbnail } from './thumbnails'
 
@@ -79,6 +80,8 @@ export interface HakariVideoProps
   onError?: (e: ErrorEvent) => void
   onQualityChange?: (e: QualityChangeEvent) => void
   onLevelParsed?: (e: LevelParsedEvent) => void
+  /** The live stream ended; the player is reopening the URL to play its recording. */
+  onStreamEnded?: (e: StreamEndedEvent) => void
 }
 
 /** React wrapper around `HakariPlayer`. Drop-in replacement for `<video>`
@@ -102,6 +105,7 @@ export const HakariVideo = forwardRef<HakariVideoHandle, HakariVideoProps>(
       onError,
       onQualityChange,
       onLevelParsed,
+      onStreamEnded,
       ...videoProps
     } = props
 
@@ -120,6 +124,7 @@ export const HakariVideo = forwardRef<HakariVideoHandle, HakariVideoProps>(
       onError,
       onQualityChange,
       onLevelParsed,
+      onStreamEnded,
     })
     cbs.current = {
       onReady,
@@ -129,6 +134,7 @@ export const HakariVideo = forwardRef<HakariVideoHandle, HakariVideoProps>(
       onError,
       onQualityChange,
       onLevelParsed,
+      onStreamEnded,
     }
 
     useEffect(() => {
@@ -154,6 +160,7 @@ export const HakariVideo = forwardRef<HakariVideoHandle, HakariVideoProps>(
         player.on('error', (e) => cbs.current.onError?.(e)),
         player.on('qualitychange', (e) => cbs.current.onQualityChange?.(e)),
         player.on('levelparsed', (e) => cbs.current.onLevelParsed?.(e)),
+        player.on('streamended', (e) => cbs.current.onStreamEnded?.(e)),
       ]
 
       return () => {

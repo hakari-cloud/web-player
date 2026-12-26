@@ -14,12 +14,18 @@ export interface PlayerLevel {
   index: number
 }
 
+/** Emitted once per playback session, after the first media playlist has
+ *  loaded (since 0.4.1; earlier versions emitted it on master-playlist parse,
+ *  before liveness was known, and always reported `live: false` for a
+ *  multivariant source). A new session — after `streamended`, or when
+ *  switching to the delayed dub master — emits it again. */
 export interface ReadyEvent {
-  /** Total media duration in seconds, or `null` for live streams (where
-   *  the duration is open-ended). */
+  /** Total media duration in seconds (from the media playlist), or `null`
+   *  for live streams (where the duration is open-ended). */
   duration: number | null
   /** True for live streams (LL-HLS or classic HLS with no `#EXT-X-ENDLIST`),
-   *  false for VOD playlists. */
+   *  false for VOD playlists, including a recording served on a live URL
+   *  after the stream ended. */
   live: boolean
   /** Available quality renditions parsed from the master playlist. */
   levels: PlayerLevel[]
@@ -74,17 +80,39 @@ export interface ErrorEvent {
    *  state events for this session. False errors are recovered internally
    *  (network retry, media error recovery) and don't stop playback. */
   fatal: boolean
-  /** Coarse category — `NETWORK_ERROR`, `MEDIA_ERROR`, `OTHER_ERROR`,
-   *  `KEY_SYSTEM_ERROR`, etc. Same names hls.js uses. */
+  /** Coarse category — hls.js's error type values: `networkError`,
+   *  `mediaError`, `keySystemError`, `muxError`, `otherError` (plus
+   *  `INIT_ERROR` when MSE is unavailable). */
   type: string
   /** Specific reason within the category. */
   details: string
   /** Human-readable message suitable for surfacing in UI. */
   message: string
+  /** HTTP status of the failing request when there was one (`401`,
+   *  `403`, `404`, …). */
+  status?: number
+  /** URL of the failing request, without its query string. */
+  url?: string
   /** Edge-side reason if the failure is auth-related (e.g.
-   *  `sig:no-token`, `sig:expired`). Populated when the response carried
+   *  `sig:missing-auth`, `sig:expired`). Populated when the response carried
    *  an `X-Deny-Reason` header. */
   denyReason?: string
+}
+
+/** A live stream this player was playing has ended (its playlists started
+ *  404ing, or the live URL began serving the finished recording). The
+ *  player then reopens the same source with back-off (about 3 s, then
+ *  longer, 5 tries) and, when the edge serves the stream's recording there,
+ *  emits `ready` again with `live: false`. The recording loads at 0:00 and
+ *  starts playing only if the `<video>` autoplays (`autoplay` option);
+ *  otherwise it waits for play. If no recording shows up, `error` follows
+ *  with `details: 'streamEnded'`. Emitted at most once per ended stream. */
+export interface StreamEndedEvent {
+  /** What gave it away: hls.js error details such as `levelLoadError` or
+   *  `levelParsingError`, `playlist-ended` when the live playlist turned
+   *  into a finished one, or `recording` when a reconnect found the
+   *  recording. */
+  reason: string
 }
 
 export interface LiveSyncEvent {
@@ -112,6 +140,7 @@ export interface PlayerEventMap {
   livesync: LiveSyncEvent
   audiotracks: AudioTracksEvent
   subtitletracks: SubtitleTracksEvent
+  streamended: StreamEndedEvent
 }
 
 export type PlayerEventName = keyof PlayerEventMap

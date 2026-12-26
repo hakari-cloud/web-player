@@ -19,6 +19,7 @@ import type {
   PlayerLevel,
   QualityChangeEvent,
   ReadyEvent,
+  StreamEndedEvent,
 } from './events'
 import type { Thumbnail } from './thumbnails'
 import { ensureHakariCss } from './ui.css'
@@ -113,6 +114,9 @@ export interface HakariPlayerProps
   onError?: (e: ErrorEvent) => void
   onQualityChange?: (e: QualityChangeEvent) => void
   onLevelParsed?: (e: LevelParsedEvent) => void
+  /** The live stream ended; the player is reopening the URL to play its
+   *  recording (`onReady` fires again with `live: false` when it loads). */
+  onStreamEnded?: (e: StreamEndedEvent) => void
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -153,6 +157,7 @@ export const HakariPlayerUI = forwardRef<HakariPlayerHandle, HakariPlayerProps>(
       onError,
       onQualityChange,
       onLevelParsed,
+      onStreamEnded,
       className,
       style,
       ...videoProps
@@ -167,8 +172,8 @@ export const HakariPlayerUI = forwardRef<HakariPlayerHandle, HakariPlayerProps>(
     useEffect(() => { ensureHakariCss() }, [])
 
     // Keep callback identities fresh without re-init.
-    const cbs = useRef({ onReady, onPlaying, onPause, onEnded, onError, onQualityChange, onLevelParsed })
-    cbs.current = { onReady, onPlaying, onPause, onEnded, onError, onQualityChange, onLevelParsed }
+    const cbs = useRef({ onReady, onPlaying, onPause, onEnded, onError, onQualityChange, onLevelParsed, onStreamEnded })
+    cbs.current = { onReady, onPlaying, onPause, onEnded, onError, onQualityChange, onLevelParsed, onStreamEnded }
 
     // Player UI state.
     const [isPlaying, setIsPlaying] = useState(false)
@@ -205,6 +210,7 @@ export const HakariPlayerUI = forwardRef<HakariPlayerHandle, HakariPlayerProps>(
         player.on('ready', (e) => {
           setDuration(e.duration ?? 0)
           setIsLive(e.live)
+          setIsPlaying(!video.paused)
           setLevels(e.levels)
           cbs.current.onReady?.(e)
         }),
@@ -230,6 +236,16 @@ export const HakariPlayerUI = forwardRef<HakariPlayerHandle, HakariPlayerProps>(
         player.on('pause', () => { setIsPlaying(false); cbs.current.onPause?.() }),
         player.on('ended', () => { setIsPlaying(false); cbs.current.onEnded?.() }),
         player.on('error', (e) => cbs.current.onError?.(e)),
+        player.on('streamended', (e) => {
+          // The player is reopening the URL for the recording: drop the live
+          // UI now; `ready` (live: false) brings back the seekbar.
+          setIsLive(false)
+          setIsAtLiveEdgeState(true)
+          setIsPlaying(false)
+          setCurrentTime(0)
+          setDuration(0)
+          cbs.current.onStreamEnded?.(e)
+        }),
       ]
 
       // Native progress events drive the seekbar.

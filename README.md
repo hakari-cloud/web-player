@@ -6,7 +6,9 @@ Wraps `hls.js` with sensible defaults for Hakari's signed-playback flow:
 - `withCredentials: true` by default so the `Hakari-Auth` cookie (set by the edge on the first signed request) carries across child requests.
 - LL-HLS on by default (`#EXT-X-PART` + blocking reload). Auto-falls-back to classic HLS for static VOD playlists.
 - Native HLS path on Safari / iOS uses `crossOrigin="use-credentials"` so the cookie attaches there too.
-- Errors expose `X-Deny-Reason` from the edge so you can show a useful message ("session expired", "wrong stream", …).
+- Errors carry the HTTP `status` and the edge's `X-Deny-Reason` (`denyReason`) so you can show a useful message ("session expired", "wrong stream", …). A 401/403/404 on the playlist fails at once instead of retrying.
+- Live streams are detected from the media playlist: `ready.live`, `player.live`, `liveLatency` and `atLiveEdge` reflect it.
+- When a live stream ends, the player emits `streamended` and reopens the same URL, where the edge serves the stream's recording.
 
 > **Event emission is local only.** The player fires events to listeners you register via `.on()`. Nothing is sent to a server. Telemetry / analytics is a future addition behind an explicit opt-in.
 
@@ -29,11 +31,12 @@ const player = new HakariPlayer(video, {
 })
 
 player.on('ready', (e) => {
-  console.log('live?', e.live, 'levels', e.levels)
+  console.log('live?', e.live, 'duration', e.duration, 'levels', e.levels)
 })
+player.on('streamended', () => showBanner('The stream has ended. Loading the recording…'))
 player.on('error', (e) => {
-  if (e.denyReason === 'sig:expired') refreshTokenAndReload()
-  else console.error(e)
+  if (e.status === 401 && e.denyReason === 'sig:expired') refreshTokenAndReload()
+  else console.error(e.status, e.denyReason, e.message)
 })
 
 player.play()
@@ -66,6 +69,9 @@ on `window`. ~160 KB gzipped.
 | `lowLatency` | `boolean` | `true` | LL-HLS partial-segment playback. Safe for VOD too. |
 | `withCredentials` | `boolean` | `true` | Send cookies on every media request. Required for signed-playback. |
 | `debug` | `boolean` | `false` | Verbose hls.js logging to console. |
+| `liveLatency` | `{ target: number; max: number }` | LL-HLS `{ target: 4, max: 6 }`, classic HLS `{ target: 15, max: 20 }` | Seconds behind the live edge. `target` is where hls.js aims to play (hls.js `liveSyncDuration`, it speeds up slightly to hold it); past `max` (hls.js `liveMaxLatencyDuration`) it jumps forward, and `atLiveEdge` / `livesync` report "behind". `liveSyncDuration` / `liveMaxLatencyDuration` set in `hlsConfig` take precedence. |
+| `thumbnailVtt` | `string` | — | Sprite-thumbnail WebVTT for scrub previews (`getThumbnailAt(time)`). |
+| `overrideNative` | `boolean` | `true` | Use hls.js even where the browser has native HLS. `false` uses Safari's native HLS (no quality menu, no `streamended` recovery). |
 | `hlsConfig` | `Partial<HlsConfig>` | `{}` | Escape hatch — merged on top of player defaults. |
 
 ## Events
@@ -77,13 +83,36 @@ player.off(event, handler)
 
 | Event | Payload | When |
 |---|---|---|
-| `ready` | `{ duration, live, levels }` | Manifest parsed, decoder ready. |
+| `ready` | `{ duration, live, levels }` | The first media playlist loaded, so liveness is known. `live` is `true` for a live stream; `duration` is the VOD length in seconds (`null` when live). Fires once per playback session: again after `streamended` when the recording loads, and when switching to the delayed dub master. (Before 0.4.1 it fired on master-playlist parse and always said `live: false` for a multivariant URL.) |
 | `playing` | — | Playback running. |
 | `pause` | — | Playback paused. |
 | `ended` | — | Reached end of media (VOD). |
 | `levelparsed` | `{ levels }` | Variant ladder parsed. |
 | `qualitychange` | `{ height, bitrate, auto }` | ABR switched, or `setQuality` applied. |
-| `error` | `{ fatal, type, details, message, denyReason? }` | Non-fatal errors are auto-recovered; only fatals fire. |
+| `livesync` | `{ atEdge, latency }` | Live only: the viewer moved behind the live edge (`atEdge: false`) or caught up. `latency` in seconds. |
+| `audiotracks` | `{ tracks, current }` | Audio renditions (original + dubbed languages) changed. |
+| `subtitletracks` | `{ tracks, current }` | Subtitle renditions changed. |
+| `streamended` | `{ reason }` | A live stream this player was playing ended (its playlists began to 404, or the URL started serving the finished recording). The player reopens the same URL after ~3 s, then 4, 6, 8, 12 s (5 tries) until the edge serves the recording, then fires `ready` with `live: false`. The recording loads at 0:00 and plays only if the `<video>` autoplays (`autoplay` option / `autoPlay` prop); otherwise it waits for play. No recording after the last try → `error` with `details: 'streamEnded'`. Never fires for a session that started on a VOD. |
+| `error` | `ErrorEvent` (below) | Something playback can't recover from. Non-fatal hls.js errors are retried internally and don't fire. |
+
+### Error payload
+
+```ts
+interface ErrorEvent {
+  fatal: true
+  type: string        // hls.js error type: 'networkError' | 'mediaError' | 'otherError' | …
+  details: string     // hls.js details ('manifestLoadError', 'levelLoadError', …) or 'streamEnded'
+  message: string
+  status?: number     // HTTP status of the failing request: 401, 403, 404, …
+  url?: string        // failing request URL, query string removed
+  denyReason?: string // edge X-Deny-Reason: 'sig:missing-auth', 'sig:expired', …
+}
+```
+
+- **401 / 403** (missing, invalid or expired signed-playback token) and **404** on the playlist fire `error` right away; the player doesn't retry them. `denyReason` comes from the edge's `X-Deny-Reason` response header.
+- Other network failures (5xx, timeouts) are retried up to 3 times (1 s, 2 s, 4 s) before `error`. On a live stream they reconnect with the `streamended` back-off instead.
+- Media (decode) errors are recovered twice before `error`.
+- After a fatal `error` the player stops loading; create a new player (or change `src`) to try again.
 
 ## API
 
@@ -93,6 +122,10 @@ player.pause(): void
 player.setQuality(height: number | 'auto'): void
 player.levels: PlayerLevel[]   // current variants
 player.autoQuality: boolean
+player.live: boolean            // true once a live media playlist loaded
+player.liveLatency: number      // seconds behind the live edge (NaN when not live)
+player.atLiveEdge: boolean      // within liveLatency.max of the edge
+player.goLive(): void           // jump to the live edge
 player.destroy(): void          // tear down hls.js, drop listeners
 ```
 
@@ -121,7 +154,8 @@ function StreamPage({ signedUrl, thumbnailsVtt }) {
       muted
       accentColor="#3BFFD4"
       onReady={(e) => console.log('live?', e.live)}
-      onError={(e) => alert(e.message)}
+      onStreamEnded={() => console.log('stream ended, loading the recording')}
+      onError={(e) => alert(e.status === 401 ? 'Playback link expired' : e.message)}
     />
   )
 }

@@ -1,4 +1,4 @@
-import Hls, { type ErrorData, type ManifestParsedData, type ManifestLoadedData, type LevelSwitchedData } from 'hls.js'
+import Hls, { type ErrorData, type ManifestParsedData, type ManifestLoadedData, type LevelSwitchedData, type LevelLoadedData, type LevelDetails } from 'hls.js'
 import type {
   ErrorEvent,
   PlayerAudioTrack,
@@ -78,6 +78,15 @@ const DEFAULT_LL_LATENCY = { target: 4, max: 6 }
 const DEFAULT_HLS_LATENCY = { target: 15, max: 20 }
 const LIVE_EDGE_CHECK_MS = 1000
 
+/** After a live stream ends, the edge serves the stream's recording on the
+ *  same URLs (there can be a few seconds of 404s first). Wait this long
+ *  before each attempt to reopen the source; give up after the last one. */
+const STREAM_END_RETRY_MS = [3000, 4000, 6000, 8000, 12000]
+/** A recovered live session must play this long before the retry budget resets. */
+const STABLE_LIVE_MS = 20000
+/** Retries (with these delays) for transient fatal manifest errors (5xx, timeouts). */
+const MANIFEST_RETRY_MS = [1000, 2000, 4000]
+
 /** Audio-track ids for dubbed languages offered before switching to the delayed dub master. */
 const DUB_ID_BASE = 1000
 
@@ -90,6 +99,22 @@ export class HakariPlayer {
   private liveLatencyConfig: { target: number; max: number } = DEFAULT_HLS_LATENCY
   private liveEdgeTimer: ReturnType<typeof setInterval> | null = null
   private lastAtEdge = false
+
+  /** Per hls.js session: `ready` is emitted once the first media playlist has
+   *  loaded, because only the media playlist says whether the source is live. */
+  private readyEmitted = false
+  private parsedLevels: ReturnType<typeof toPublicLevels> = []
+  /** Latest live media playlist (for latency: edge + age − currentTime). */
+  private liveDetails: LevelDetails | null = null
+
+  /** Stream-ended recovery: reopening the source after a live session failed. */
+  private recovering = false
+  private recoveryAttempts = 0
+  private recoveryTimer: ReturnType<typeof setTimeout> | null = null
+  private stableTimer: ReturnType<typeof setTimeout> | null = null
+  private endedEmitted = false
+  private lastRecoveryStatus: number | undefined
+  private mediaRecoveries = 0
   private readonly listeners: {
     [K in PlayerEventName]?: Set<PlayerEventListener<K>>
   } = {}
@@ -246,39 +271,62 @@ export class HakariPlayer {
       ...(this.opts.hlsConfig || {}),
     })
     this.hls = hls
-    this.liveLatencyConfig = latency
+    // hlsConfig overrides win inside hls.js, so measure "at live edge"
+    // against the values hls.js is actually using.
+    const hc = (this.opts.hlsConfig || {}) as { liveSyncDuration?: number; liveMaxLatencyDuration?: number }
+    this.liveLatencyConfig = {
+      target: typeof hc.liveSyncDuration === 'number' ? hc.liveSyncDuration : latency.target,
+      max: typeof hc.liveMaxLatencyDuration === 'number' ? hc.liveMaxLatencyDuration : latency.max,
+    }
+    this.readyEmitted = false
+    this.parsedLevels = []
+    this.liveDetails = null
+    this.lastAtEdge = false
+    this.mediaRecoveries = 0
 
-    hls.on(Hls.Events.MANIFEST_PARSED, this.onManifestParsed)
-    hls.on(Hls.Events.LEVEL_SWITCHED, this.onLevelSwitched)
-    hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, this.onAudioTracks)
-    hls.on(Hls.Events.AUDIO_TRACK_SWITCHED, this.onAudioTracks)
-    hls.on(Hls.Events.MANIFEST_LOADED, this.onManifestLoaded)
-    hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, this.onSubtitleTracks)
-    hls.on(Hls.Events.SUBTITLE_TRACK_SWITCH, this.onSubtitleTracks)
-    hls.on(Hls.Events.ERROR, this.onHlsError)
+    // Ignore events from a session we've already replaced or stopped
+    // (stream-ended recovery and error handling destroy it asynchronously).
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const own = <A extends any[]>(fn: (...args: A) => void) => (...args: A) => { if (this.hls === hls) fn(...args) }
+    hls.on(Hls.Events.MANIFEST_PARSED, own(this.onManifestParsed))
+    hls.on(Hls.Events.LEVEL_LOADED, own(this.onLevelLoaded))
+    hls.on(Hls.Events.LEVEL_SWITCHED, own(this.onLevelSwitched))
+    hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, own(this.onAudioTracks))
+    hls.on(Hls.Events.AUDIO_TRACK_SWITCHED, own(this.onAudioTracks))
+    hls.on(Hls.Events.MANIFEST_LOADED, own(this.onManifestLoaded))
+    hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, own(this.onSubtitleTracks))
+    hls.on(Hls.Events.SUBTITLE_TRACK_SWITCH, own(this.onSubtitleTracks))
+    hls.on(Hls.Events.ERROR, own(this.onHlsError))
 
     hls.loadSource(src)
     hls.attachMedia(this.video)
   }
 
-  private bindNativeEvents(_native: boolean): void {
+  private bindNativeEvents(native: boolean): void {
     const fwd = (name: 'playing' | 'pause' | 'ended') => () => this.emit(name, undefined as never)
     this.video.addEventListener('playing', fwd('playing'))
     this.video.addEventListener('pause', fwd('pause'))
     this.video.addEventListener('ended', fwd('ended'))
+    this.video.addEventListener('playing', () => { this.mediaRecoveries = 0 })
+    if (native) {
+      // Native HLS (Safari with overrideNative: false): no playlist events,
+      // so liveness comes from the element — live streams report Infinity.
+      this.video.addEventListener('loadedmetadata', () => {
+        if (this.readyEmitted) return
+        this.readyEmitted = true
+        const live = this.video.duration === Infinity
+        this.isLive = live
+        this.emit('ready', { duration: live || !Number.isFinite(this.video.duration) ? null : this.video.duration, live, levels: [] })
+        if (live) this.startLiveEdgeMonitor()
+      })
+    }
   }
 
   destroy(): void {
     if (this.destroyed) return
     this.destroyed = true
-    if (this.notFoundTimer) {
-      clearTimeout(this.notFoundTimer)
-      this.notFoundTimer = null
-    }
-    if (this.liveEdgeTimer) {
-      clearInterval(this.liveEdgeTimer)
-      this.liveEdgeTimer = null
-    }
+    this.stopLiveEdgeMonitor()
+    this.clearRecoveryTimers()
     if (this.hls) {
       try { this.hls.destroy() } catch { /* ignore */ }
       this.hls = null
@@ -368,10 +416,7 @@ export class HakariPlayer {
   private switchSource(src: string, dub: boolean, lang: string | null): void {
     if (this.destroyed) return
     const wasPlaying = !this.video.paused
-    if (this.liveEdgeTimer) {
-      clearInterval(this.liveEdgeTimer)
-      this.liveEdgeTimer = null
-    }
+    this.stopLiveEdgeMonitor()
     if (this.hls) {
       try { this.hls.destroy() } catch { /* ignore */ }
       this.hls = null
@@ -503,35 +548,73 @@ export class HakariPlayer {
   // ── internal: hls.js bridge ────────────────────────────────────
 
   private onManifestParsed = (_evt: unknown, data: ManifestParsedData): void => {
-    // Successful parse — reset the retry budgets so a stream that comes
-    // up after a 404 (or briefly drops) gets fresh attempts next time.
+    // Successful parse — reset the transient-retry budget.
     this.networkRetries = 0
-    this.notFoundRetries = 0
-    if (this.notFoundTimer) {
-      clearTimeout(this.notFoundTimer)
-      this.notFoundTimer = null
-    }
     const levels = toPublicLevels(data.levels)
-    const live = !!(data as ManifestParsedData & { live?: boolean }).live
-    this.isLive = live
+    this.parsedLevels = levels
     this.emit('levelparsed', { levels })
-    this.emit('ready', {
-      duration: Number.isFinite(this.video.duration) && this.video.duration > 0
-        ? this.video.duration
-        : null,
-      live,
-      levels,
-    })
-    // Start polling for live-edge drift so the UI can flip its "Live"
-    // affordance to "Go live" when the viewer falls behind (manual seek,
-    // pause-then-resume, network stall).
-    if (live) this.startLiveEdgeMonitor()
+    // `ready` waits for the first media playlist (onLevelLoaded): a
+    // multivariant playlist can't say whether the source is live, and
+    // hls.js doesn't set a `live` flag on MANIFEST_PARSED for one.
+  }
+
+  private onLevelLoaded = (_evt: unknown, data: LevelLoadedData): void => {
+    const details = data?.details
+    if (!details) return
+    if (details.live) this.liveDetails = details
+
+    if (!this.readyEmitted) {
+      this.readyEmitted = true
+      const live = !!details.live
+      const recovered = this.recovering
+      this.isLive = live
+      if (recovered) {
+        this.recovering = false
+        this.clearRecoveryTimers()
+        if (!live && !this.endedEmitted) {
+          // The live session died on timeouts/5xx and came back as the
+          // recording: it ended after all.
+          this.endedEmitted = true
+          this.emit('streamended', { reason: 'recording' })
+        }
+        if (live) {
+          // Back live (still running, or restarted). Keep the retry budget
+          // until it has played for a while so a flapping edge can't loop us.
+          this.stableTimer = setTimeout(() => {
+            this.stableTimer = null
+            this.recoveryAttempts = 0
+            this.endedEmitted = false
+          }, STABLE_LIVE_MS)
+        } else {
+          this.recoveryAttempts = 0
+        }
+      }
+      const total = Number.isFinite(details.totalduration) && details.totalduration > 0
+        ? Math.round(details.totalduration * 1000) / 1000
+        : null
+      const videoDur = Number.isFinite(this.video.duration) && this.video.duration > 0 ? this.video.duration : null
+      this.emit('ready', {
+        duration: live ? null : (total ?? videoDur),
+        live,
+        levels: this.parsedLevels.length ? this.parsedLevels : this.levels,
+      })
+      // Poll for live-edge drift so the UI can flip its "Live" affordance
+      // to "Go live" when the viewer falls behind (manual seek,
+      // pause-then-resume, network stall).
+      if (live) this.startLiveEdgeMonitor()
+      return
+    }
+
+    // Same session, same URL: a live playlist that turns into a finished
+    // one means the stream ended (the edge now serves the recording, or
+    // the origin closed the playlist). Reopen to play the recording.
+    if (this.isLive && !details.live) this.handleLiveFailure('ended', 'playlist-ended')
   }
 
   private startLiveEdgeMonitor(): void {
     if (this.liveEdgeTimer) return
     this.liveEdgeTimer = setInterval(() => {
-      if (this.destroyed) return
+      if (this.destroyed || !this.isLive) return
       const latency = this.computeLatency()
       const atEdge = Number.isFinite(latency)
         ? latency <= this.liveLatencyConfig.max
@@ -543,6 +626,13 @@ export class HakariPlayer {
     }, LIVE_EDGE_CHECK_MS)
   }
 
+  private stopLiveEdgeMonitor(): void {
+    if (this.liveEdgeTimer) {
+      clearInterval(this.liveEdgeTimer)
+      this.liveEdgeTimer = null
+    }
+  }
+
   private computeLatency(): number {
     if (!this.hls) {
       // Native HLS path — derive from seekable.end.
@@ -550,12 +640,13 @@ export class HakariPlayer {
       if (seekable.length === 0) return NaN
       return Math.max(0, seekable.end(seekable.length - 1) - this.video.currentTime)
     }
-    // hls.js exposes liveSyncPosition (target playback position for live
-    // edge minus liveSyncDuration). Add liveSyncDuration back to get the
-    // absolute edge, then subtract current time.
-    const sync = this.hls.liveSyncPosition
-    if (sync == null || !Number.isFinite(sync)) return NaN
-    const edge = sync + this.liveLatencyConfig.target
+    // Same estimate hls.js's latency controller uses: the live edge is the
+    // end of the last segment/part plus the time since that playlist was
+    // loaded; latency is how far playback sits behind it.
+    const d = this.liveDetails
+    if (!d || !d.live) return NaN
+    const edge = d.edge + d.age
+    if (!Number.isFinite(edge) || this.video.readyState === 0) return NaN
     return Math.max(0, edge - this.video.currentTime)
   }
 
@@ -589,63 +680,174 @@ export class HakariPlayer {
   }
 
   // hls.js fires non-fatal errors constantly (404 on a single segment,
-  // timeout on a part fetch, etc.). We only act on fatals — others get
-  // network-retried / media-recovered transparently.
+  // timeout on a part fetch, etc.) and retries/switches levels itself. We
+  // act on fatals (plus a live playlist that stops parsing):
   //
-  // Retry policy:
-  //   404 from manifest/level fetch  →  back-off retry [5s, 10s, 15s]
-  //     The source isn't there yet (live stream hasn't started, VOD
-  //     master uploaded after the dashboard first navigated, etc.).
-  //     Immediate retry burns the budget and rarely helps.
-  //   Other network errors           →  immediate retry, capped at 3
-  //     Transient socket failures, DNS blips, etc.
-  //
-  // Counters reset on successful manifest parse.
+  //   401 / 403 (any playlist or segment)  →  `error` now, with `status`
+  //     and the edge's `X-Deny-Reason` as `denyReason`. Retrying an
+  //     expired or missing token can't succeed.
+  //   Session was live (or is reopening after a live failure):
+  //     404 / 410 / playlist parse error / live→finished playlist
+  //       →  `streamended`, then reopen the source with back-off
+  //          (STREAM_END_RETRY_MS) to pick up the recording.
+  //     other fatal network errors (5xx, timeouts, offline)
+  //       →  reopen silently with the same back-off; `streamended` only if
+  //          what comes back is the recording.
+  //     Budget spent  →  `error` (`details: 'streamEnded'`).
+  //   Never live (VOD, or a live URL that isn't up):
+  //     404 / 410  →  `error` now.
+  //     other manifest failures  →  reload the manifest, 3 tries, then `error`.
+  //     other level/segment failures  →  restart loading, 3 tries, then `error`.
+  //   Media errors  →  hls.js recoverMediaError, twice, then `error`.
   private networkRetries = 0
-  private notFoundRetries = 0
-  private notFoundTimer: ReturnType<typeof setTimeout> | null = null
-  private static readonly NOT_FOUND_BACKOFF_MS = [5000, 10000, 15000]
+  private retryTimer: ReturnType<typeof setTimeout> | null = null
 
   private onHlsError = (_evt: unknown, data: ErrorData): void => {
-    // Sniff X-Deny-Reason from the response so the next fatal-error
-    // payload can carry it. hls.js's typing for `response` doesn't
-    // include headers, but the runtime XHR is reachable.
+    // hls.js's typing for `response` doesn't include headers, but the
+    // XHR that failed is reachable via networkDetails.
     const denyReason = readDenyReason(data)
     if (denyReason) this.lastDenyReason = denyReason
+    const status = readResponseCode(data)
+    const D = Hls.ErrorDetails
+    const liveContext = this.isLive || this.recovering
 
-    if (!data.fatal) return
-
-    if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-      const status = readResponseCode(data)
-      if (status === 404 && this.notFoundRetries < HakariPlayer.NOT_FOUND_BACKOFF_MS.length) {
-        const delay = HakariPlayer.NOT_FOUND_BACKOFF_MS[this.notFoundRetries] ?? 15000
-        this.notFoundRetries += 1
-        if (this.notFoundTimer) clearTimeout(this.notFoundTimer)
-        this.notFoundTimer = setTimeout(() => {
-          this.notFoundTimer = null
-          this.hls?.startLoad()
-        }, delay)
-        return
-      }
-      if (status !== 404 && this.networkRetries < 3) {
-        this.networkRetries += 1
-        this.hls?.startLoad()
-        return
-      }
-    }
-    if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-      try { this.hls?.recoverMediaError() } catch { /* fall through */ }
+    if (status === 401 || status === 403) {
+      if (!data.fatal && !isPlaylistError(data.details)) return // hls.js may still switch level
+      this.failWith(data, status, denyReason)
       return
     }
 
+    if (liveContext && data.type !== Hls.ErrorTypes.MEDIA_ERROR) {
+      // A live playlist that can't merge with the previous one usually means
+      // the same URL now serves the recording (media sequence restarts at 0).
+      if (data.details === D.LEVEL_PARSING_ERROR || data.details === D.LEVEL_EMPTY_ERROR) {
+        this.handleLiveFailure('ended', data.details, status)
+        return
+      }
+      if (!data.fatal) return
+      if (status === 404 || status === 410 || data.details === D.MANIFEST_PARSING_ERROR) {
+        this.handleLiveFailure('ended', data.details, status)
+      } else {
+        this.handleLiveFailure('reconnect', data.details, status)
+      }
+      return
+    }
+
+    if (!data.fatal) return
+
+    if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+      if (this.mediaRecoveries < 2 && this.hls) {
+        this.mediaRecoveries += 1
+        try { this.hls.recoverMediaError(); return } catch { /* fall through */ }
+      }
+      this.failWith(data, status, denyReason)
+      return
+    }
+
+    if (data.type === Hls.ErrorTypes.NETWORK_ERROR && status !== 404 && status !== 410
+      && this.networkRetries < MANIFEST_RETRY_MS.length && this.hls) {
+      const delay = MANIFEST_RETRY_MS[this.networkRetries] ?? 4000
+      this.networkRetries += 1
+      const hls = this.hls
+      const manifest = data.details === D.MANIFEST_LOAD_ERROR || data.details === D.MANIFEST_LOAD_TIMEOUT
+      if (this.retryTimer) clearTimeout(this.retryTimer)
+      this.retryTimer = setTimeout(() => {
+        this.retryTimer = null
+        if (this.destroyed || this.hls !== hls) return
+        // startLoad() never re-requests a manifest that failed to load.
+        if (manifest) hls.loadSource(this.opts.src)
+        else hls.startLoad()
+      }, delay)
+      return
+    }
+
+    this.failWith(data, status, denyReason)
+  }
+
+  private failWith(data: ErrorData, status: number | undefined, denyReason: string | undefined): void {
     const out: ErrorEvent = {
       fatal: true,
       type: data.type,
       details: data.details,
       message: data.error?.message || data.details,
     }
-    if (this.lastDenyReason) out.denyReason = this.lastDenyReason
+    if (status) out.status = status
+    const url = readErrorUrl(data)
+    if (url) out.url = url
+    const reason = denyReason || ((status === 401 || status === 403) ? this.lastDenyReason : undefined)
+    if (reason) out.denyReason = reason
+    this.recovering = false
+    this.clearRecoveryTimers()
+    this.stopSession()
     this.emit('error', out)
+  }
+
+  /** Stop the current hls.js session without destroying it inside its own
+   *  event dispatch (hls.js keeps running code after triggering ERROR). */
+  private stopSession(): void {
+    this.stopLiveEdgeMonitor()
+    if (this.retryTimer) { clearTimeout(this.retryTimer); this.retryTimer = null }
+    const old = this.hls
+    if (!old) return
+    this.hls = null
+    try { old.stopLoad() } catch { /* ignore */ }
+    setTimeout(() => { try { old.destroy() } catch { /* ignore */ } }, 0)
+  }
+
+  /** A live session failed. `ended`: the stream is gone (emit `streamended`
+   *  once). `reconnect`: transient-looking failure. Either way, reopen the
+   *  same source after a back-off: the edge serves the stream's recording
+   *  on the live URLs shortly after it stops, so this lands on the VOD. */
+  private handleLiveFailure(kind: 'ended' | 'reconnect', reason: string, status?: number): void {
+    if (this.destroyed || this.recoveryTimer) return
+    if (this.stableTimer) { clearTimeout(this.stableTimer); this.stableTimer = null }
+    if (status) this.lastRecoveryStatus = status
+    const wasLive = this.isLive
+    this.isLive = false
+    this.liveDetails = null
+    this.stopSession()
+    if (kind === 'ended' && !this.endedEmitted) {
+      this.endedEmitted = true
+      this.emit('streamended', { reason })
+    } else if (wasLive) {
+      this.emit('livesync', { atEdge: false, latency: NaN })
+    }
+    if (this.recoveryAttempts >= STREAM_END_RETRY_MS.length) {
+      this.recovering = false
+      const out: ErrorEvent = {
+        fatal: true,
+        type: Hls.ErrorTypes.NETWORK_ERROR,
+        details: this.endedEmitted ? 'streamEnded' : 'liveReconnectFailed',
+        message: this.endedEmitted
+          ? 'The live stream ended and no recording is available'
+          : 'Lost the live stream and could not reconnect',
+      }
+      if (this.lastRecoveryStatus) out.status = this.lastRecoveryStatus
+      this.emit('error', out)
+      return
+    }
+    const delay = STREAM_END_RETRY_MS[this.recoveryAttempts] ?? 12000
+    this.recoveryAttempts += 1
+    this.recovering = true
+    this.recoveryTimer = setTimeout(() => {
+      this.recoveryTimer = null
+      if (this.destroyed) return
+      // Reopen the original source (leave the delayed dub master if the
+      // viewer was on it: the recording lives at the original URL).
+      const src = this.liveSrc || this.opts.src
+      this.opts = { ...this.opts, src }
+      this.dubMode = false
+      this.dubOffer = null
+      this.liveSrc = null
+      this.pendingDubLang = null
+      this.startHls(src, this.opts.withCredentials !== false)
+    }, delay)
+  }
+
+  private clearRecoveryTimers(): void {
+    if (this.recoveryTimer) { clearTimeout(this.recoveryTimer); this.recoveryTimer = null }
+    if (this.stableTimer) { clearTimeout(this.stableTimer); this.stableTimer = null }
+    if (this.retryTimer) { clearTimeout(this.retryTimer); this.retryTimer = null }
   }
 
   // ── emit ──────────────────────────────────────────────────────
@@ -753,12 +955,29 @@ function readResponseCode(data: ErrorData): number | undefined {
 function readDenyReason(data: ErrorData): string | undefined {
   // Fragment / playlist loaders attach the underlying XHR via networkDetails.
   const xhr = (data as { networkDetails?: XMLHttpRequest | unknown }).networkDetails
-  if (xhr && typeof (xhr as XMLHttpRequest).getResponseHeader === 'function') {
-    const v = (xhr as XMLHttpRequest).getResponseHeader('X-Deny-Reason')
-    if (v) return v
+  if (xhr && typeof (xhr as XMLHttpRequest).getAllResponseHeaders === 'function') {
+    // getAllResponseHeaders lists only CORS-exposed headers; asking for an
+    // unexposed one with getResponseHeader logs a console error.
+    const all = (xhr as XMLHttpRequest).getAllResponseHeaders() || ''
+    const m = /^x-deny-reason:\s*(.+?)\s*$/im.exec(all)
+    if (m && m[1]) return m[1]
   }
   // Some hls.js versions stash response headers on `data.response`.
   const response = (data as { response?: { headers?: Record<string, string> } }).response
   const v = response?.headers?.['x-deny-reason'] || response?.headers?.['X-Deny-Reason']
   return v || undefined
+}
+
+function isPlaylistError(details: string): boolean {
+  return details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR
+    || details === Hls.ErrorDetails.LEVEL_LOAD_ERROR
+    || details === Hls.ErrorDetails.AUDIO_TRACK_LOAD_ERROR
+    || details === Hls.ErrorDetails.SUBTITLE_LOAD_ERROR
+}
+
+/** URL of the request that failed, without its query string (which may carry a signature). */
+function readErrorUrl(data: ErrorData): string | undefined {
+  const d = data as { url?: string; response?: { url?: string }; frag?: { url?: string }; context?: { url?: string } }
+  const u = d.response?.url || d.url || d.context?.url || d.frag?.url
+  return u ? u.replace(/[?#].*$/, '') : undefined
 }
