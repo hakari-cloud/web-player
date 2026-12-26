@@ -6,7 +6,7 @@ Wraps `hls.js` with sensible defaults for Hakari's signed-playback flow:
 - `withCredentials: true` by default so the `Hakari-Auth` cookie (set by the edge on the first signed request) carries across child requests.
 - LL-HLS on by default (`#EXT-X-PART` + blocking reload). Auto-falls-back to classic HLS for static VOD playlists.
 - Native HLS path on Safari / iOS uses `crossOrigin="use-credentials"` so the cookie attaches there too.
-- Errors carry the HTTP `status` and the edge's `X-Deny-Reason` (`denyReason`) so you can show a useful message ("session expired", "wrong stream", …). A 401/403/404 on the playlist fails at once instead of retrying.
+- Errors carry the HTTP `status` and the edge's `X-Deny-Reason` (`denyReason`) so you can show a useful message ("session expired", "wrong stream", …). A 401/403 fails at once instead of retrying.
 - Live streams are detected from the media playlist: `ready.live`, `player.live`, `liveLatency` and `atLiveEdge` reflect it.
 - When a live stream ends, the player emits `streamended` and reopens the same URL, where the edge serves the stream's recording.
 
@@ -109,8 +109,9 @@ interface ErrorEvent {
 }
 ```
 
-- **401 / 403** (missing, invalid or expired signed-playback token) and **404** on the playlist fire `error` right away; the player doesn't retry them. `denyReason` comes from the edge's `X-Deny-Reason` response header.
-- Other network failures (5xx, timeouts) are retried up to 3 times (1 s, 2 s, 4 s) before `error`. On a live stream they reconnect with the `streamended` back-off instead.
+- **401 / 403** (missing, invalid or expired signed-playback token) fire `error` right away; the player doesn't retry them. `denyReason` comes from the edge's `X-Deny-Reason` response header.
+- **Before the first media playlist loads** (liveness still unknown), 404, 5xx, timeouts and parse failures re-request the manifest after 1, 2, 3, 4, 5 s (about 15 s in all) before `error`: a live URL can 404 for a few seconds right after go-live while the first segments are produced.
+- **Once a VOD playlist has loaded**, a 404 fires `error` right away; other network failures (5xx, timeouts) are retried up to 3 times (1 s, 2 s, 4 s) before `error`. On a live stream, failures follow the `streamended` back-off instead.
 - Media (decode) errors are recovered twice before `error`.
 - After a fatal `error` the player stops loading; create a new player (or change `src`) to try again.
 

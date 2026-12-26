@@ -86,6 +86,10 @@ const STREAM_END_RETRY_MS = [3000, 4000, 6000, 8000, 12000]
 const STABLE_LIVE_MS = 20000
 /** Retries (with these delays) for transient fatal manifest errors (5xx, timeouts). */
 const MANIFEST_RETRY_MS = [1000, 2000, 4000]
+/** Before any media playlist has loaded, liveness is unknown: a live URL can
+ *  404 for a few seconds right after go-live while the first segments are
+ *  produced. Re-request the manifest with these delays (≈15 s) before `error`. */
+const INITIAL_RETRY_MS = [1000, 2000, 3000, 4000, 5000]
 
 /** Audio-track ids for dubbed languages offered before switching to the delayed dub master. */
 const DUB_ID_BASE = 1000
@@ -279,6 +283,7 @@ export class HakariPlayer {
       max: typeof hc.liveMaxLatencyDuration === 'number' ? hc.liveMaxLatencyDuration : latency.max,
     }
     this.readyEmitted = false
+    this.initialRetries = 0
     this.parsedLevels = []
     this.liveDetails = null
     this.lastAtEdge = false
@@ -700,6 +705,9 @@ export class HakariPlayer {
   //     other level/segment failures  →  restart loading, 3 tries, then `error`.
   //   Media errors  →  hls.js recoverMediaError, twice, then `error`.
   private networkRetries = 0
+  /** Per-session budget for INITIAL_RETRY_MS; not reset by a manifest parse,
+   *  so a master that loads while its variants 404 can't loop forever. */
+  private initialRetries = 0
   private retryTimer: ReturnType<typeof setTimeout> | null = null
 
   private onHlsError = (_evt: unknown, data: ErrorData): void => {
@@ -734,6 +742,24 @@ export class HakariPlayer {
     }
 
     if (!data.fatal) return
+
+    // Nothing loaded yet, so we can't tell a VOD that doesn't exist from a
+    // live stream that's still starting: retry 404 / 5xx / timeouts /
+    // parse failures by re-requesting the manifest (loadSource — startLoad
+    // never re-requests a manifest that failed).
+    if (!this.readyEmitted && data.type === Hls.ErrorTypes.NETWORK_ERROR && this.hls
+      && this.initialRetries < INITIAL_RETRY_MS.length) {
+      const delay = INITIAL_RETRY_MS[this.initialRetries] ?? 5000
+      this.initialRetries += 1
+      const hls = this.hls
+      if (this.retryTimer) clearTimeout(this.retryTimer)
+      this.retryTimer = setTimeout(() => {
+        this.retryTimer = null
+        if (this.destroyed || this.hls !== hls) return
+        hls.loadSource(this.opts.src)
+      }, delay)
+      return
+    }
 
     if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
       if (this.mediaRecoveries < 2 && this.hls) {
