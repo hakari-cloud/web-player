@@ -359,12 +359,16 @@ export class HakariPlayer {
    *  with that height (no-op if no level matches). */
   setQuality(height: number | 'auto'): void {
     if (!this.hls) return
+    // `nextLevel`, not `currentLevel`: currentLevel switches immediately by
+    // dropping the forward buffer and aborting the fragment in flight, so
+    // every manual switch stalled ~1 s ("buffer ran out"). nextLevel keeps
+    // playing what is buffered and switches at the next fragment boundary.
     if (height === 'auto') {
-      this.hls.currentLevel = -1
+      this.hls.nextLevel = -1
       return
     }
     const idx = this.hls.levels.findIndex((l) => l.height === height)
-    if (idx >= 0) this.hls.currentLevel = idx
+    if (idx >= 0) this.hls.nextLevel = idx
   }
 
   /** Audio renditions: the original soundtrack plus any dubbed languages.
