@@ -44,7 +44,7 @@ player.play()
 
 ## Embed (no bundler, no importmap)
 
-Drop a single script tag — `hls.js` is inlined, `HakariPlayer` is exposed
+Drop a single script tag - `hls.js` is inlined, `HakariPlayer` is exposed
 on `window`. ~160 KB gzipped.
 
 ```html
@@ -64,15 +64,15 @@ on `window`. ~160 KB gzipped.
 | Option | Type | Default | Notes |
 |---|---|---|---|
 | `src` | `string` | required | Playback URL. For signed playback, use the `playbackUrl` from `POST …/playback-ticket` (token in the path, so every player carries it to child requests). The player doesn't fetch tickets. |
-| `autoplay` | `boolean` | `false` | Pair with `muted: true` — browsers block autoplay with audio. |
+| `autoplay` | `boolean` | `false` | Pair with `muted: true` - browsers block autoplay with audio. |
 | `muted` | `boolean` | `false` | |
 | `lowLatency` | `boolean` | `true` | LL-HLS partial-segment playback. Safe for VOD too. |
 | `withCredentials` | `boolean` | `true` | Send cookies on every media request. Required for signed-playback. |
 | `debug` | `boolean` | `false` | Verbose hls.js logging to console. |
 | `liveLatency` | `{ target: number; max: number }` | LL-HLS `{ target: 4, max: 6 }`, classic HLS `{ target: 15, max: 20 }` | Seconds behind the live edge. `target` is where hls.js aims to play (hls.js `liveSyncDuration`, it speeds up slightly to hold it); past `max` (hls.js `liveMaxLatencyDuration`) it jumps forward, and `atLiveEdge` / `livesync` report "behind". `liveSyncDuration` / `liveMaxLatencyDuration` set in `hlsConfig` take precedence. |
-| `thumbnailVtt` | `string` | — | Sprite-thumbnail WebVTT for scrub previews (`getThumbnailAt(time)`). |
+| `thumbnailVtt` | `string` | - | Sprite-thumbnail WebVTT for scrub previews (`getThumbnailAt(time)`). |
 | `overrideNative` | `boolean` | `true` | Use hls.js even where the browser has native HLS. `false` uses Safari's native HLS (no quality menu, no `streamended` recovery). |
-| `hlsConfig` | `Partial<HlsConfig>` | `{}` | Escape hatch — merged on top of player defaults. |
+| `hlsConfig` | `Partial<HlsConfig>` | `{}` | Escape hatch - merged on top of player defaults. |
 
 ## Events
 
@@ -84,9 +84,9 @@ player.off(event, handler)
 | Event | Payload | When |
 |---|---|---|
 | `ready` | `{ duration, live, levels }` | The first media playlist loaded, so liveness is known. `live` is `true` for a live stream; `duration` is the VOD length in seconds (`null` when live). Fires once per playback session: again after `streamended` when the recording loads, and when switching to the delayed dub master. (Before 0.4.1 it fired on master-playlist parse and always said `live: false` for a multivariant URL.) |
-| `playing` | — | Playback running. |
-| `pause` | — | Playback paused. |
-| `ended` | — | Reached end of media (VOD). |
+| `playing` | - | Playback running. |
+| `pause` | - | Playback paused. |
+| `ended` | - | Reached end of media (VOD). |
 | `levelparsed` | `{ levels }` | Variant ladder parsed. |
 | `qualitychange` | `{ height, bitrate, auto }` | ABR switched, or `setQuality` applied. |
 | `livesync` | `{ atEdge, latency }` | Live only: the viewer moved behind the live edge (`atEdge: false`) or caught up. `latency` in seconds. |
@@ -209,9 +209,9 @@ of passing the prop on every instance.
 <HakariPlayer src={signedUrl} controls={false} />   // hide all controls
 ```
 
-**Plain JS / no React?** Just install the package — `import { HakariPlayer } from '@hakari/web-player'` works on its own. The bundle your visitors download stays React-free.
+**Plain JS / no React?** Just install the package - `import { HakariPlayer } from '@hakari/web-player'` works on its own. The bundle your visitors download stays React-free.
 
-**Using React?** Install `react` and `react-dom` in your app alongside `@hakari/web-player`. We don't bundle our own copy — we use whichever version your app already has, so you never end up with two Reacts in the same page.
+**Using React?** Install `react` and `react-dom` in your app alongside `@hakari/web-player`. We don't bundle our own copy - we use whichever version your app already has, so you never end up with two Reacts in the same page.
 
 ## Browser support
 
