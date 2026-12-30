@@ -82,6 +82,10 @@ const LIVE_EDGE_CHECK_MS = 1000
  *  same URLs (there can be a few seconds of 404s first). Wait this long
  *  before each attempt to reopen the source; give up after the last one. */
 const STREAM_END_RETRY_MS = [3000, 4000, 6000, 8000, 12000]
+/** Live playback standing still this long while the stream goes on has lost its
+ *  place (e.g. hls.js drops the slate's init segment when an encoder drops):
+ *  jump to the live edge instead of waiting for data that will not come. */
+const LIVE_STUCK_MS = 4000
 /** A recovered live session must play this long before the retry budget resets. */
 const STABLE_LIVE_MS = 20000
 /** Retries (with these delays) for transient fatal manifest errors (5xx, timeouts). */
@@ -626,10 +630,30 @@ export class HakariPlayer {
     if (this.isLive && !details.live) this.handleLiveFailure('ended', 'playlist-ended')
   }
 
+  private stuckAt = -1
+  private stuckSince = 0
+
+  private checkStuck(): void {
+    const { hls, video } = this
+    const now = Date.now()
+    if (!hls || video.paused || video.currentTime !== this.stuckAt || video.currentTime === 0) {
+      this.stuckAt = video.currentTime
+      this.stuckSince = now
+      return
+    }
+    const edge = hls.liveSyncPosition
+    if (now - this.stuckSince < LIVE_STUCK_MS || edge == null || edge < video.currentTime + 1) return
+    this.stuckSince = now
+    hls.stopLoad()
+    hls.startLoad(edge)
+    video.currentTime = edge
+  }
+
   private startLiveEdgeMonitor(): void {
     if (this.liveEdgeTimer) return
     this.liveEdgeTimer = setInterval(() => {
       if (this.destroyed || !this.isLive) return
+      this.checkStuck()
       const latency = this.computeLatency()
       const atEdge = Number.isFinite(latency)
         ? latency <= this.liveLatencyConfig.max

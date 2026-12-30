@@ -74,12 +74,20 @@ interface OmeCandidateMessage {
 }
 
 interface OmeErrorMessage {
-  command: 'error'
+  command?: 'error'
   code?: number
   error?: string
 }
 
 type OmeMessage = OmeOfferMessage | OmeCandidateMessage | OmeErrorMessage
+
+/** Media that has arrived and then stops for this long means the publisher
+ *  dropped or the session died: open a new session. */
+const NO_MEDIA_MS = 4000
+/** Delays between those attempts, the last one repeating. */
+const RECONNECT_MS = [500, 1000, 2000, 4000, 5000]
+/** Report an error once the stream has been gone this long. */
+const RECONNECT_GIVE_UP_MS = 120000
 
 /** Vanilla WebRTC engine. Mirror-of-API with `HakariPlayer` where it
  *  makes sense (on/off/play/pause/destroy/live), but only emits the
@@ -92,6 +100,13 @@ export class HakariWebRTCPlayer {
   private destroyed = false
   private sessionId = 0
   private peerId = 0
+  /** Media has arrived at least once: from here on, failures reconnect. */
+  private hadMedia = false
+  private readyEmitted = false
+  private lostSince = 0
+  private attempts = 0
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  private mediaTimer: ReturnType<typeof setInterval> | null = null
   private readonly listeners: {
     [K in PlayerEventName]?: Set<PlayerEventListener<K>>
   } = {}
@@ -130,14 +145,8 @@ export class HakariWebRTCPlayer {
   destroy(): void {
     if (this.destroyed) return
     this.destroyed = true
-    if (this.ws) {
-      try { this.ws.close() } catch { /* ignore */ }
-      this.ws = null
-    }
-    if (this.pc) {
-      try { this.pc.close() } catch { /* ignore */ }
-      this.pc = null
-    }
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
+    this.closeSession()
     try { this.video.srcObject = null } catch { /* ignore */ }
     for (const k of Object.keys(this.listeners)) {
       delete (this.listeners as Record<string, unknown>)[k]
@@ -163,6 +172,66 @@ export class HakariWebRTCPlayer {
 
   // ── internal ───────────────────────────────────────────────────
 
+  private closeSession(): void {
+    if (this.mediaTimer) clearInterval(this.mediaTimer)
+    this.mediaTimer = null
+    const { ws, pc } = this
+    this.ws = null
+    this.pc = null
+    if (ws) {
+      ws.onopen = ws.onerror = ws.onclose = ws.onmessage = null
+      try { ws.close() } catch { /* ignore */ }
+    }
+    try { pc?.close() } catch { /* ignore */ }
+  }
+
+  /** A session failed. Before any media that is an error; after it, the
+   *  publisher most likely dropped, so keep the last picture and try again. */
+  private lost(details: string, message: string): void {
+    if (this.destroyed || this.reconnectTimer) return
+    if (!this.hadMedia) {
+      this.emitFatal('NETWORK_ERROR', details, message)
+      return
+    }
+    this.closeSession()
+    const now = Date.now()
+    if (!this.lostSince) this.lostSince = now
+    if (now - this.lostSince > RECONNECT_GIVE_UP_MS) {
+      this.emitFatal('NETWORK_ERROR', details, message)
+      return
+    }
+    const delay = RECONNECT_MS[Math.min(this.attempts++, RECONNECT_MS.length - 1)]
+    this.dbg('session lost:', details, '- reconnecting in', delay)
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null
+      this.connect()
+    }, delay)
+  }
+
+  /** Watch that packets keep arriving on this session. */
+  private watchMedia(): void {
+    let packets = 0
+    let since = Date.now()
+    if (this.mediaTimer) clearInterval(this.mediaTimer)
+    this.mediaTimer = setInterval(async () => {
+      const pc = this.pc
+      if (!pc) return
+      let n = 0
+      const stats = await pc.getStats().catch(() => null)
+      stats?.forEach((s) => { if (s.type === 'inbound-rtp') n += s.packetsReceived || 0 })
+      if (pc !== this.pc) return
+      if (n > packets) {
+        packets = n
+        since = Date.now()
+        this.hadMedia = true
+        this.lostSince = 0
+        this.attempts = 0
+      } else if (this.hadMedia && Date.now() - since > NO_MEDIA_MS) {
+        this.lost('no-media', 'The stream stopped')
+      }
+    }, 1000)
+  }
+
   private connect(): void {
     const wsUrl = this.buildWsUrl(this.opts.src)
     this.dbg('connecting to', wsUrl)
@@ -175,6 +244,7 @@ export class HakariWebRTCPlayer {
       return
     }
     this.ws = ws
+    this.watchMedia()
 
     ws.onopen = () => {
       this.dbg('ws open, requesting offer')
@@ -183,11 +253,12 @@ export class HakariWebRTCPlayer {
 
     ws.onerror = (e) => {
       this.dbg('ws error', e)
-      this.emitFatal('NETWORK_ERROR', 'ws-error', 'WebSocket failed')
+      this.lost('ws-error', 'WebSocket failed')
     }
 
     ws.onclose = () => {
       this.dbg('ws closed')
+      this.lost('ws-closed', 'The server closed the connection')
     }
 
     ws.onmessage = (event) => {
@@ -200,19 +271,22 @@ export class HakariWebRTCPlayer {
       this.dbg('ws msg', msg.command)
       if (msg.command === 'offer') {
         this.handleOffer(msg).catch((err) => {
-          this.emitFatal('OTHER_ERROR', 'sdp-failed', (err as Error).message)
+          if (this.ws !== ws) return
+          if (this.hadMedia) this.lost('sdp-failed', (err as Error).message)
+          else this.emitFatal('OTHER_ERROR', 'sdp-failed', (err as Error).message)
         })
       } else if (msg.command === 'candidate') {
         this.handleCandidate(msg).catch(() => { /* non-fatal */ })
-      } else if (msg.command === 'error') {
-        this.emitFatal('NETWORK_ERROR', 'server-error', msg.error || `code ${msg.code}`)
+      } else if (msg.command === 'error' || (!msg.command && msg.error)) {
+        // A stream that is not live is answered with { code: 404, error } alone.
+        this.lost('server-error', msg.error || `code ${msg.code}`)
       }
     }
   }
 
   private async handleOffer(msg: OmeOfferMessage): Promise<void> {
     if (msg.error) {
-      this.emitFatal('NETWORK_ERROR', 'offer-error', msg.error)
+      this.lost('offer-error', msg.error)
       return
     }
     this.sessionId = msg.id
@@ -234,13 +308,17 @@ export class HakariWebRTCPlayer {
     const pc = new RTCPeerConnection(pcConfig)
     this.pc = pc
 
+    const wasPaused = this.video.paused
+    let attached = false
     pc.ontrack = (e) => {
       this.dbg('ontrack', e.track.kind)
       // The first track delivers the MediaStream — subsequent tracks are
       // added to the same stream by the browser, so we only set srcObject
       // once.
-      if (!this.video.srcObject) {
+      if (!attached) {
+        attached = true
         this.video.srcObject = e.streams[0] ?? new MediaStream([e.track])
+        if (this.hadMedia && !wasPaused) this.video.play().catch(() => { /* needs a click */ })
       }
     }
 
@@ -257,7 +335,7 @@ export class HakariWebRTCPlayer {
     pc.oniceconnectionstatechange = () => {
       this.dbg('ice state →', pc.iceConnectionState)
       if (pc.iceConnectionState === 'failed') {
-        this.emitFatal('NETWORK_ERROR', 'ice-failed', 'ICE negotiation failed')
+        this.lost('ice-failed', 'ICE negotiation failed')
       }
     }
 
@@ -279,7 +357,9 @@ export class HakariWebRTCPlayer {
 
     // Once tracks land, browser fires 'playing' which we forward as ready.
     this.video.addEventListener('playing', () => this.emit('playing', undefined as never), { once: true })
+    if (this.readyEmitted) return
     this.video.addEventListener('loadedmetadata', () => {
+      this.readyEmitted = true
       this.emit('ready', {
         duration: null, // live, unknown
         live: true,
