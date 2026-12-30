@@ -59,7 +59,10 @@ interface OmeOfferMessage {
   peer_id: number
   sdp: RTCSessionDescriptionInit
   candidates?: RTCIceCandidateInit[]
-  ice_servers?: Array<{ urls: string | string[]; username?: string; credential?: string }>
+  /** Same list twice: `iceServers` is in the browser's shape, the older
+   *  `ice_servers` names the user `user_name`. */
+  iceServers?: RTCIceServer[]
+  ice_servers?: Array<{ urls: string | string[]; username?: string; user_name?: string; credential?: string }>
   error?: string
 }
 
@@ -216,10 +219,11 @@ export class HakariWebRTCPlayer {
     this.peerId = msg.peer_id
 
     const pcConfig: RTCConfiguration = {}
-    if (msg.ice_servers && msg.ice_servers.length > 0) {
-      pcConfig.iceServers = msg.ice_servers.map((s) => ({
+    const ice: OmeOfferMessage['ice_servers'] = msg.iceServers?.length ? msg.iceServers : msg.ice_servers
+    if (ice?.length) {
+      pcConfig.iceServers = ice.map((s) => ({
         urls: s.urls,
-        username: s.username,
+        username: s.username ?? s.user_name,
         credential: s.credential,
       }))
     }
