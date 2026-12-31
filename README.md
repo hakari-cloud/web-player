@@ -18,6 +18,24 @@ Wraps `hls.js` with sensible defaults for Hakari's signed-playback flow:
 npm i @hakari/web-player
 ```
 
+
+## DRM (ClearKey)
+
+For a DRM-protected stream, pass the licence URL from the playback-ticket response with its ticket:
+
+```js
+const t = await (await fetch('/my-backend/playback-ticket')).json()
+
+new HakariPlayer(video, {
+  src: t.playbackUrls.llhls,
+  drm: { clearkey: `${t.licenseUrls.clearkey}?token=${encodeURIComponent(t.ticket)}` },
+})
+```
+
+The player fetches the key before playback starts. The page must be on `https` (or `localhost`). A refused
+licence is a fatal `error` event of type `keySystemError`. Safari does not support ClearKey, so the player
+reports an error there instead of playing.
+
 ## Usage
 
 ```ts

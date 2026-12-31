@@ -68,6 +68,8 @@ export interface HakariVideoProps
   lowLatency?: boolean
   withCredentials?: boolean
   overrideNative?: boolean
+  /** ClearKey licence for a DRM-protected stream. */
+  drm?: HakariPlayerOptions['drm']
   debug?: boolean
   hlsConfig?: HakariPlayerOptions['hlsConfig']
 
@@ -96,6 +98,7 @@ export const HakariVideo = forwardRef<HakariVideoHandle, HakariVideoProps>(
       lowLatency,
       withCredentials,
       overrideNative,
+      drm,
       debug,
       hlsConfig,
       onReady,
@@ -147,6 +150,7 @@ export const HakariVideo = forwardRef<HakariVideoHandle, HakariVideoProps>(
         lowLatency,
         withCredentials,
         overrideNative,
+        drm,
         debug,
         hlsConfig,
       })

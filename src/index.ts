@@ -1,5 +1,6 @@
 export { HakariPlayer, signedXhrSetup } from './player'
 export type { HakariPlayerOptions } from './player'
+export type { HakariDrmOptions } from './drm'
 export { HakariWebRTCPlayer } from './webrtc'
 export type { HakariWebRTCOptions } from './webrtc'
 export type {

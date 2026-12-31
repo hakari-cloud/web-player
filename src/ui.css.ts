@@ -180,6 +180,7 @@ export const HAKARI_PLAYER_CSS = `
   fill: currentColor;
 }
 .hakari-time {
+  white-space: nowrap;
   color: var(--hakari-text);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
@@ -278,6 +279,10 @@ export const HAKARI_PLAYER_CSS = `
   border-radius: 6px;
   padding: 4px 0;
   min-width: 120px;
+  /* A tall list must scroll, not run out of a small player. */
+  max-height: 220px;
+  overflow-y: auto;
+  z-index: 2;
   box-shadow: 0 8px 24px rgba(0,0,0,0.5);
 }
 .hakari-menu-item {
@@ -294,6 +299,18 @@ export const HAKARI_PLAYER_CSS = `
 .hakari-menu-item:hover { background: var(--hakari-hover); }
 .hakari-menu-item.active { color: var(--hakari-accent); }
 .hakari-menu-item.active::before { content: "✓ "; }
+
+/* narrow player (a phone): everything on one row, fullscreen included */
+.hakari-player { container-type: inline-size; }
+.hakari-quality-btn { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@container (max-width: 480px) {
+  .hakari-controls { padding: 6px 6px 8px; }
+  .hakari-buttons { gap: 2px; }
+  .hakari-btn { flex-shrink: 0; }
+  .hakari-time { font-size: 11px; padding: 0 2px; }
+  .hakari-quality-btn { font-size: 11px; padding: 4px 6px; min-width: 0; max-width: 76px; }
+  .hakari-menu { max-height: 150px; }
+}
 `
 
 let injected = false

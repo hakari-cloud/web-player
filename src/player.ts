@@ -8,6 +8,7 @@ import type {
   PlayerEventName,
   PlayerLevel,
 } from './events'
+import { DrmError, setupClearKey, type HakariDrmOptions } from './drm'
 import { HAKARI_THUMB_LABEL, pickThumbnailAt, type Thumbnail } from './thumbnails'
 
 export interface HakariPlayerOptions {
@@ -69,6 +70,9 @@ export interface HakariPlayerOptions {
    *  for LL-HLS, ~10s for classic HLS). */
   liveLatency?: { target: number; max: number }
 
+  /** Play a DRM-protected stream. See `HakariDrmOptions`. */
+  drm?: HakariDrmOptions
+
   /** Override the underlying hls.js config. Merged on top of the player's
    *  defaults — escape hatch only, prefer dedicated options above. */
   hlsConfig?: Partial<ConstructorParameters<typeof Hls>[0]>
@@ -86,6 +90,10 @@ const STREAM_END_RETRY_MS = [3000, 4000, 6000, 8000, 12000]
  *  place (e.g. hls.js drops the slate's init segment when an encoder drops):
  *  jump to the live edge instead of waiting for data that will not come. */
 const LIVE_STUCK_MS = 4000
+/** A viewer following live who ends up this many times `liveLatency.max`
+ *  behind is taken back to live, at most once per LIVE_REJOIN_MS. */
+const LIVE_LAG_FACTOR = 1.5
+const LIVE_REJOIN_MS = 15_000
 /** A recovered live session must play this long before the retry budget resets. */
 const STABLE_LIVE_MS = 20000
 /** Retries (with these delays) for transient fatal manifest errors (5xx, timeouts). */
@@ -107,6 +115,7 @@ export class HakariPlayer {
   private liveLatencyConfig: { target: number; max: number } = DEFAULT_HLS_LATENCY
   private liveEdgeTimer: ReturnType<typeof setInterval> | null = null
   private lastAtEdge = false
+  private closeDrm: (() => void) | null = null
 
   /** Per hls.js session: `ready` is emitted once the first media playlist has
    *  loaded, because only the media playlist says whether the source is live. */
@@ -156,7 +165,14 @@ export class HakariPlayer {
       this.video.crossOrigin = 'use-credentials'
     }
     if (opts.muted) this.video.muted = true
-    if (opts.autoplay) this.video.autoplay = true
+    if (opts.autoplay) {
+      this.video.autoplay = true
+      // Safari on iPhone never acts on the attribute for a recording: it waits
+      // at "metadata" until play is asked for, so it sat on its first frame.
+      this.video.addEventListener('loadedmetadata', () => {
+        if (!this.destroyed && this.video.paused) void this.video.play().catch(() => {})
+      }, { once: true })
+    }
 
     this.attachThumbnailTrack()
     this.attach()
@@ -252,8 +268,29 @@ export class HakariPlayer {
       return
     }
 
-    this.startHls(src, withCreds)
     this.bindNativeEvents(/* native: */ false)
+    if (this.opts.drm) void this.startProtected(this.opts.drm, src, withCreds)
+    else this.startHls(src, withCreds)
+  }
+
+  /** The key must be in place before the first encrypted segment is appended. */
+  private async startProtected(drm: HakariDrmOptions, src: string, withCreds: boolean): Promise<void> {
+    try {
+      const close = await setupClearKey(this.video, drm.clearkey)
+      if (this.destroyed) { close(); return }
+      this.closeDrm = close
+    } catch (e) {
+      const err = e instanceof DrmError ? e : new DrmError('keySystemError', (e as Error).message)
+      this.emit('error', {
+        fatal: true,
+        type: 'keySystemError',
+        details: err.details,
+        message: err.message,
+        ...(err.status ? { status: err.status } : {}),
+      })
+      return
+    }
+    this.startHls(src, withCreds)
   }
 
   /** Create the hls.js instance for `src` (also used to switch to the delayed dub master and back). */
@@ -323,6 +360,19 @@ export class HakariPlayer {
     this.video.addEventListener('pause', fwd('pause'))
     this.video.addEventListener('ended', fwd('ended'))
     this.video.addEventListener('playing', () => { this.mediaRecoveries = 0 })
+    this.video.addEventListener('play', () => {
+      if (this.destroyed || !this.isLive || this.hasPlayed) return
+      // A player that sat loaded but paused holds the moment it loaded at.
+      // The first press of Play means "watch live", not that moment.
+      this.hasPlayed = true
+      if (this.computeLatency() > this.liveLatencyConfig.target + 1) this.goLive()
+    })
+    this.video.addEventListener('pause', () => { if (!this.video.ended) this.followingLive = false })
+    this.video.addEventListener('seeking', () => {
+      // Scrubbing back is a choice to watch the past; near the edge is live.
+      const l = this.computeLatency()
+      if (Number.isFinite(l)) this.followingLive = l <= this.liveLatencyConfig.max
+    })
     if (native) {
       // Native HLS (Safari with overrideNative: false): no playlist events,
       // so liveness comes from the element — live streams report Infinity.
@@ -346,6 +396,8 @@ export class HakariPlayer {
       try { this.hls.destroy() } catch { /* ignore */ }
       this.hls = null
     }
+    this.closeDrm?.()
+    this.closeDrm = null
     // Don't touch video element — caller owns it. Strip src so the
     // browser stops any in-flight fetches.
     try { this.video.removeAttribute('src'); this.video.load() } catch { /* ignore */ }
@@ -589,6 +641,10 @@ export class HakariPlayer {
       this.isLive = live
       if (recovered) {
         this.recovering = false
+        if (this.resumeAfterRecovery) {
+          this.resumeAfterRecovery = false
+          this.video.play().catch(() => {})
+        }
         this.clearRecoveryTimers()
         if (!live && !this.endedEmitted) {
           // The live session died on timeouts/5xx and came back as the
@@ -630,6 +686,24 @@ export class HakariPlayer {
     if (this.isLive && !details.live) this.handleLiveFailure('ended', 'playlist-ended')
   }
 
+  private resumeAfterRecovery = false
+  /** Has this player ever been started? */
+  private hasPlayed = false
+  /** Watching live, as opposed to having paused or scrubbed back. */
+  private followingLive = true
+  private lastRejoin = 0
+
+  /** hls.js speeds up to regain a few seconds, but a long network stall
+   *  leaves playback further behind than it ever tries to regain. */
+  private rejoinIfLagging(latency: number): void {
+    const now = Date.now()
+    if (latency <= this.liveLatencyConfig.max) this.followingLive = this.followingLive || !this.video.paused
+    if (!this.followingLive || this.video.paused || !this.hasPlayed) return
+    if (latency <= this.liveLatencyConfig.max * LIVE_LAG_FACTOR || now - this.lastRejoin < LIVE_REJOIN_MS) return
+    this.lastRejoin = now
+    this.goLive()
+  }
+
   private stuckAt = -1
   private stuckSince = 0
 
@@ -655,6 +729,7 @@ export class HakariPlayer {
       if (this.destroyed || !this.isLive) return
       this.checkStuck()
       const latency = this.computeLatency()
+      this.rejoinIfLagging(latency)
       const atEdge = Number.isFinite(latency)
         ? latency <= this.liveLatencyConfig.max
         : true // not enough info yet — assume live
@@ -795,6 +870,13 @@ export class HakariPlayer {
       return
     }
 
+    // No quality this browser can decode: restarting media can't change that,
+    // and trying left a blank player with no error.
+    if (data.details === D.MANIFEST_INCOMPATIBLE_CODECS_ERROR) {
+      this.failWith(data, status, denyReason)
+      return
+    }
+
     if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
       if (this.mediaRecoveries < 2 && this.hls) {
         this.mediaRecoveries += 1
@@ -862,6 +944,9 @@ export class HakariPlayer {
     if (this.destroyed || this.recoveryTimer) return
     if (this.stableTimer) { clearTimeout(this.stableTimer); this.stableTimer = null }
     if (status) this.lastRecoveryStatus = status
+    // Closing the session resets the element to paused, so remember now that
+    // the viewer was watching; `||`: later attempts find it paused already.
+    this.resumeAfterRecovery = this.resumeAfterRecovery || !this.video.paused
     const wasLive = this.isLive
     this.isLive = false
     this.liveDetails = null
@@ -901,6 +986,12 @@ export class HakariPlayer {
       this.liveSrc = null
       this.pendingDubLang = null
       this.startHls(src, this.opts.withCredentials !== false)
+      if (this.resumeAfterRecovery) {
+        this.followingLive = true
+        // Pends until there is something to play; rejected if this attempt
+        // fails too, and the next one asks again.
+        this.video.play().catch(() => {})
+      }
     }, delay)
   }
 
