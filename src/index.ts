@@ -19,3 +19,5 @@ export type {
   PlayerEventListener,
 } from './events'
 export type { Thumbnail } from './thumbnails'
+export { HakariRoom } from './room'
+export type { HakariRoomOptions, RoomMessage, RoomPoll, RoomAnswer, RoomRole, RoomStatus, RoomState } from './room'

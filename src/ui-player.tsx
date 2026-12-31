@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type ReactNode,
   type MouseEvent as RMouseEvent,
   type Ref,
   type VideoHTMLAttributes,
@@ -108,6 +109,9 @@ export interface HakariPlayerProps
   /** Show / hide individual control elements. Pass `false` to hide all. */
   controls?: boolean | HakariPlayerControlsToggle
 
+  /** Drawn over the video, inside the player, so it also shows in fullscreen. */
+  overlay?: ReactNode
+
   // Player events
   onReady?: (e: ReadyEvent) => void
   onPlaying?: () => void
@@ -153,6 +157,7 @@ export const HakariPlayerUI = forwardRef<HakariPlayerHandle, HakariPlayerProps>(
       accentColor,
       theme,
       controls,
+      overlay,
       onReady,
       onPlaying,
       onPause,
@@ -408,6 +413,8 @@ export const HakariPlayerUI = forwardRef<HakariPlayerHandle, HakariPlayerProps>(
             />
           </div>
         )}
+
+        {overlay}
 
         {/* Bottom controls bar */}
         <div className="hakari-controls" onClick={(e) => e.stopPropagation()}>

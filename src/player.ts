@@ -561,6 +561,17 @@ export class HakariPlayer {
     return this.hls ? this.hls.autoLevelEnabled : true
   }
 
+  /** Wall-clock time (ms) of the frame on screen, or null when the stream
+   *  carries no clock or isn't live. Education mode uses it to show a poll
+   *  when each viewer's video reaches it. */
+  get wallClock(): number | null {
+    if (!this.isLive) return null
+    const t = this.hls
+      ? this.hls.playingDate?.getTime()
+      : (this.video as HTMLVideoElement & { getStartDate?: () => Date }).getStartDate?.().getTime()! + this.video.currentTime * 1000
+    return t !== undefined && Number.isFinite(t) ? t : null
+  }
+
   /** True only for live streams (LL-HLS / HLS without #EXT-X-ENDLIST). */
   get live(): boolean {
     return this.isLive

@@ -311,6 +311,82 @@ export const HAKARI_PLAYER_CSS = `
   .hakari-quality-btn { font-size: 11px; padding: 4px 6px; min-width: 0; max-width: 76px; }
   .hakari-menu { max-height: 150px; }
 }
+
+/* education mode: video with chat and polls beside it, below it when narrow */
+.hakari-class {
+  container-type: inline-size;
+  --hakari-accent: #3BFFD4;
+  --hakari-accent-text: #07080d;
+  --hakari-panel: #14151b;
+  --hakari-panel-2: #1f212a;
+  --hakari-panel-line: #333644;
+  --hakari-panel-text: #eceef4;
+  --hakari-panel-dim: #a3a9b8;
+  font: 14px/1.45 system-ui, -apple-system, sans-serif;
+  color: var(--hakari-panel-text);
+}
+.hakari-class *, .hakari-class *::before { box-sizing: border-box; }
+.hakari-class-layout { display: grid; grid-template-columns: minmax(0, 1fr) 340px; background: var(--hakari-panel); }
+.hakari-class-video { background: #000; display: flex; align-items: center; min-width: 0; }
+.hakari-class-video .hakari-player:not(.fullscreen) { aspect-ratio: 16 / 9; }
+.hakari-class-side { position: relative; display: flex; flex-direction: column; height: 0; min-height: 100%; border-left: 1px solid var(--hakari-panel-line); }
+.hakari-class-side button, .hakari-class-side input, .hakari-class-side select, .hakari-class-side textarea, .hakari-class-over button, .hakari-class-over input {
+  font: inherit; color: inherit; background: var(--hakari-panel-2); border: 1px solid var(--hakari-panel-line); border-radius: 7px; padding: 7px 10px; min-width: 0;
+}
+.hakari-class button { cursor: pointer; }
+.hakari-class button:disabled { cursor: default; }
+.hakari-class .hakari-class-main { background: var(--hakari-accent); border-color: transparent; color: var(--hakari-accent-text); font-weight: 600; }
+.hakari-class .hakari-class-main:disabled { opacity: 0.45; }
+.hakari-class :focus-visible { outline: 2px solid var(--hakari-accent); outline-offset: 1px; }
+.hakari-class-tabs { display: flex; align-items: center; gap: 4px; padding: 8px 12px 0; border-bottom: 1px solid var(--hakari-panel-line); }
+.hakari-class .hakari-class-tabs button { background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 8px; color: var(--hakari-panel-dim); font-weight: 600; }
+.hakari-class .hakari-class-tabs button[aria-selected=true] { color: var(--hakari-panel-text); border-bottom-color: var(--hakari-accent); }
+.hakari-class-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--hakari-accent); margin-left: 6px; vertical-align: 2px; }
+.hakari-class-online { margin-left: auto; color: var(--hakari-panel-dim); font-size: 12px; font-variant-numeric: tabular-nums; }
+.hakari-class p { margin: 0; }
+.hakari-class-status { padding: 8px 12px; color: var(--hakari-panel-dim); background: var(--hakari-panel-2); font-size: 13px; }
+.hakari-class .hakari-class-note { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 12px; color: #ffb4a8; font-size: 13px; border-top: 1px solid var(--hakari-panel-line); }
+.hakari-class .hakari-class-note button { margin-left: auto; background: none; border: 0; padding: 2px 8px; }
+.hakari-class-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 10px; }
+.hakari-class-empty { color: var(--hakari-panel-dim); }
+.hakari-class-msg { overflow-wrap: anywhere; user-select: text; }
+.hakari-class-msg b { margin-right: 6px; font-weight: 600; color: var(--hakari-panel-dim); }
+.hakari-class-text { white-space: pre-wrap; }
+.hakari-class-tag { font-size: 11px; font-weight: 600; color: var(--hakari-accent); margin-right: 6px; }
+.hakari-class-tools { display: flex; gap: 6px; margin-top: 3px; }
+.hakari-class .hakari-class-tools button { padding: 1px 7px; font-size: 12px; color: var(--hakari-panel-dim); }
+.hakari-class-row { display: flex; gap: 8px; align-items: center; }
+.hakari-class-row > input:not([type=radio]):not([type=checkbox]), .hakari-class-row > select { flex: 1; width: 0; }
+.hakari-class-side > .hakari-class-row { padding: 10px 12px; border-top: 1px solid var(--hakari-panel-line); }
+.hakari-class-side > .hakari-class-modes { padding-bottom: 0; }
+.hakari-class-modes + .hakari-class-row { border-top: 0; }
+.hakari-class .hakari-class-modes select { font-size: 12px; padding: 5px 6px; }
+.hakari-class-poll { display: flex; flex-direction: column; gap: 8px; flex-shrink: 0; padding: 12px; border: 1px solid var(--hakari-panel-line); border-radius: 10px; }
+.hakari-class-poll header { display: flex; gap: 10px; align-items: baseline; overflow-wrap: anywhere; }
+.hakari-class-time { margin-left: auto; white-space: nowrap; color: var(--hakari-panel-dim); font-size: 13px; font-variant-numeric: tabular-nums; }
+.hakari-class-time.low { color: #ffb4a8; font-weight: 600; }
+.hakari-class .hakari-class-opt { position: relative; overflow: hidden; display: flex; gap: 8px; text-align: left; padding: 9px 11px; }
+.hakari-class-opt i { position: absolute; inset: 0 auto 0 0; background: var(--hakari-accent); opacity: 0.18; transition: width 300ms; }
+.hakari-class-opt span { position: relative; flex: 1; overflow-wrap: anywhere; }
+.hakari-class-opt em { position: relative; font-style: normal; font-variant-numeric: tabular-nums; }
+.hakari-class .hakari-class-opt.picked { border-color: var(--hakari-accent); }
+.hakari-class .hakari-class-opt.right { border-color: #4cc38a; box-shadow: inset 0 0 0 1px #4cc38a; }
+.hakari-class-good { color: #6fdba6; }
+.hakari-class-bad { color: #ffb4a8; }
+.hakari-class-poll footer { display: flex; align-items: center; justify-content: space-between; color: var(--hakari-panel-dim); }
+.hakari-class-nums label { flex: 1; min-width: 0; font-size: 12px; color: var(--hakari-panel-dim); }
+.hakari-class-nums input { width: 100%; }
+.hakari-class-check { display: flex; gap: 8px; align-items: center; font-size: 13px; }
+.hakari-class input[type=radio], .hakari-class input[type=checkbox] { accent-color: var(--hakari-accent); }
+.hakari-class-over { position: absolute; right: 20px; bottom: 72px; width: min(360px, calc(100% - 40px)); max-height: calc(100% - 110px); overflow-y: auto; border-radius: 10px; background: var(--hakari-panel); color: var(--hakari-panel-text); box-shadow: 0 8px 32px rgba(0,0,0,0.5); z-index: 1; }
+.hakari-class-over .hakari-class-poll { padding-right: 40px; }
+.hakari-class .hakari-class-over .hakari-class-x { position: absolute; top: 6px; right: 6px; background: none; border: 0; font-size: 18px; line-height: 1; padding: 6px 9px; }
+@container (max-width: 760px) {
+  .hakari-class-layout { grid-template-columns: minmax(0, 1fr); }
+  .hakari-class-side { height: 420px; min-height: 0; border-left: 0; }
+  .hakari-class-side input, .hakari-class-side select, .hakari-class-side textarea { font-size: 16px !important; }
+}
+@media (prefers-reduced-motion: reduce) { .hakari-class-opt i { transition: none; } }
 `
 
 let injected = false

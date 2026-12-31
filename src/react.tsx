@@ -22,6 +22,9 @@ export {
   type HakariTheme,
 } from './ui-player'
 
+// Education mode: the player with live chat and polls beside it.
+export { HakariClassroom, type HakariClassroomProps } from './classroom'
+
 import { HakariPlayer as HakariPlayerCore, type HakariPlayerOptions } from './player'
 import { HakariWebRTCPlayer, type HakariWebRTCOptions } from './webrtc'
 import type {

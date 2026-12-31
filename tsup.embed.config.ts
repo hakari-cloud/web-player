@@ -3,7 +3,7 @@ import { defineConfig } from 'tsup'
 /** Standalone IIFE bundle for `<script src=…>` embeds. Inlines hls.js so
  *  customers don't need to wire up an importmap or a second CDN script.
  *  Exposes `window.HakariPlayer` so the embed snippet is a one-liner. */
-export default defineConfig({
+export default defineConfig([{
   entry: { 'web-player.standalone': 'src/index.ts' },
   format: ['iife'],
   globalName: 'HakariPlayerLib',
@@ -25,4 +25,17 @@ export default defineConfig({
   // tiny shim that flattens `HakariPlayerLib.HakariPlayer` → `HakariPlayer`
   // on the global so the embed snippet reads `new HakariPlayer(…)`.
   footer: { js: 'window.HakariPlayer = window.HakariPlayerLib.HakariPlayer;' },
-})
+}, {
+  // Education mode with React inside, for pages that don't use React.
+  entry: { 'classroom.standalone': 'src/classroom.standalone.tsx' },
+  format: ['iife'],
+  globalName: 'HakariClassroom',
+  noExternal: [/.*/],
+  define: { 'process.env.NODE_ENV': '"production"' },
+  outDir: 'dist',
+  dts: false,
+  sourcemap: false,
+  clean: false,
+  minify: true,
+  target: 'es2020',
+}])

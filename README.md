@@ -231,6 +231,50 @@ of passing the prop on every instance.
 
 **Using React?** Install `react` and `react-dom` in your app alongside `@hakari/web-player`. We don't bundle our own copy - we use whichever version your app already has, so you never end up with two Reacts in the same page.
 
+## Education mode (live chat and polls)
+
+`HakariClassroom` is the player with live chat and polls beside it. It takes every `HakariPlayer` prop plus `room`.
+
+```tsx
+import { HakariClassroom } from '@hakari/web-player/react'
+
+<HakariClassroom
+  src={playbackUrl}
+  room={{
+    url: 'wss://YOUR_CLASS_SERVER/v1/ws',
+    getToken: async () => (await (await fetch('/my-backend/class-token')).json()).token,
+  }}
+/>
+```
+
+Without React:
+
+```html
+<div id="class"></div>
+<script src="https://unpkg.com/@hakari/web-player@0.6.0/dist/classroom.standalone.global.js"></script>
+<script>
+  const leave = HakariClassroom.mount(document.getElementById('class'), {
+    src: playbackUrl,
+    room: { url: 'wss://YOUR_CLASS_SERVER/v1/ws', getToken: () => fetchTokenFromYourBackend() },
+  })
+</script>
+```
+
+- **Polls:** one correct answer, several correct answers, a number, or a vote. Students see a poll when their own video reaches the moment it was sent, so nobody sees it before the teacher says it. In fullscreen, polls appear over the video.
+- **Chat:** open to everyone, questions to the teacher only, or off, with slow mode. Teachers and moderators can delete messages and mute students.
+- **Roles:** the token decides whether someone is a `student`, `moderator` or `teacher`. Sign it on your backend, never in the page.
+
+Class token (RS256 JWT, signed with your Hakari project signing key):
+
+```js
+jwt.sign({ sub: user.id, name: user.name, room: 'physics-101', role: 'student' }, privateKeyPem, {
+  algorithm: 'RS256', keyid: SIGNING_KEY_ID, expiresIn: '4h',
+})
+```
+
+`getToken` runs again on every reconnect, so return a fresh token. To build your own interface, use `HakariRoom` from
+`@hakari/web-player`, with `videoTime: () => player.wallClock`.
+
 ## Browser support
 
 - Chrome / Edge / Firefox: hls.js (MSE).
